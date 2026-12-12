@@ -3,6 +3,12 @@ name: Build IPA
 on:
   push:
     branches: [main]
+    paths:
+      - 'Sources/**'
+      - 'Assets.xcassets/**'
+      - 'project.yml'
+      - 'icon-1024.png.b64'
+      - '.github/workflows/build.yml'
   workflow_dispatch:
 
 permissions:

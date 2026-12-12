@@ -1,0 +1,56 @@
+name: Build Windows
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'Windows/**'
+      - '.github/workflows/build-windows.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Publish (self-contained)
+        shell: pwsh
+        run: |
+          dotnet publish Windows/MuseWrapper.csproj -c Release -r win-x64 --self-contained true -o publish 2>&1 | Tee-Object -FilePath build-win.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Package zip
+        shell: pwsh
+        run: Compress-Archive -Path publish/* -DestinationPath MuseWrapper-Windows.zip
+
+      - name: Upload artifact
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: MuseWrapper-windows
+          path: MuseWrapper-Windows.zip
+
+      - name: Publish release (zip and/or build log)
+        if: always()
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "win-build-${{ github.run_number }}"
+          $files = @()
+          if (Test-Path MuseWrapper-Windows.zip) { $files += "MuseWrapper-Windows.zip" }
+          if (Test-Path build-win.log) { $files += "build-win.log" }
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag $files --clobber
+          } else {
+            gh release create $tag $files --target $env:GITHUB_SHA --title "Windows build ${{ github.run_number }}" --notes "Muse wrapper for Windows (WebView2, self-contained .NET 8). Built from commit ${{ github.sha }}. If the build failed, only build-win.log is attached."
+          }
