@@ -30,21 +30,40 @@ class ViewController: UIViewController {
         config.preferences.javaScriptCanOpenWindowsAutomatically = true
 
         // The site ships a viewport that disables pinch zoom inside app web
-        // views. Rewrite it (and keep it rewritten if the page touches it)
-        // so the user can pinch to zoom like in a browser.
+        // views. Relax ONLY the zoom restrictions in the page's own viewport
+        // (every viewport meta there is), preserving its other settings
+        // (width, initial-scale, viewport-fit, ...) so the page layout —
+        // header included — stays exactly as the site intends. Keep
+        // re-applying if the page rewrites the meta later.
         let zoomScript = WKUserScript(source: """
             (function() {
-              var desired = 'width=device-width, initial-scale=1.0, maximum-scale=5.0, user-scalable=yes';
+              function relaxed(content) {
+                var parts = [];
+                (content || '').split(',').forEach(function(p) {
+                  var key = (p.split('=')[0] || '').trim().toLowerCase();
+                  if (!key) return;
+                  if (key === 'user-scalable' || key === 'maximum-scale' || key === 'minimum-scale') return;
+                  parts.push(p.trim());
+                });
+                parts.push('maximum-scale=5.0');
+                parts.push('user-scalable=yes');
+                return parts.join(', ');
+              }
               function fixViewport() {
-                var meta = document.querySelector('meta[name="viewport"]');
-                if (!meta) {
-                  meta = document.createElement('meta');
+                var metas = document.querySelectorAll('meta[name="viewport"]');
+                if (metas.length === 0) {
+                  var meta = document.createElement('meta');
                   meta.setAttribute('name', 'viewport');
+                  meta.setAttribute('content', 'width=device-width, initial-scale=1.0, maximum-scale=5.0, user-scalable=yes');
                   document.head.appendChild(meta);
+                  return;
                 }
-                if (meta.getAttribute('content') !== desired) {
-                  meta.setAttribute('content', desired);
-                }
+                metas.forEach(function(meta) {
+                  var next = relaxed(meta.getAttribute('content'));
+                  if (meta.getAttribute('content') !== next) {
+                    meta.setAttribute('content', next);
+                  }
+                });
               }
               fixViewport();
               new MutationObserver(fixViewport).observe(document.head, {
