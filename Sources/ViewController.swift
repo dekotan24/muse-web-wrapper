@@ -133,9 +133,14 @@ class ViewController: UIViewController {
         view.addSubview(progressView)
         self.progressView = progressView
 
+        // Bottom is the safe area, NOT view.bottomAnchor: inside the tab
+        // bar controller the view itself extends under the (translucent)
+        // tab bar, so anchoring to the view bottom would let the tab bar
+        // cover the page's own bottom UI (chat input box / footer).
+        // The safe area bottom inset already includes the tab bar height.
         NSLayoutConstraint.activate([
             webView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
-            webView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            webView.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
             webView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             webView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             progressView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
@@ -191,6 +196,17 @@ class ViewController: UIViewController {
 class RootTabBarController: UITabBarController {
     override func viewDidLoad() {
         super.viewDidLoad()
+        // Opaque tab bar: a translucent one lets child views extend
+        // underneath it, which hid the pages' bottom UI behind the bar.
+        // With an opaque bar the children are laid out above it, and the
+        // web views additionally anchor to the safe area (see above).
+        tabBar.isTranslucent = false
+        if #available(iOS 15.0, *) {
+            let appearance = UITabBarAppearance()
+            appearance.configureWithOpaqueBackground()
+            tabBar.standardAppearance = appearance
+            tabBar.scrollEdgeAppearance = appearance
+        }
         viewControllers = WebService.all.map { ViewController(service: $0) }
         selectedIndex = 0
     }
