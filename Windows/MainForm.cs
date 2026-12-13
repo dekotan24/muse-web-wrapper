@@ -4,49 +4,111 @@ using Microsoft.Web.WebView2.WinForms;
 
 namespace MuseWrapper;
 
+/// <summary>
+/// One tab per AI web service (Muse / ChatGPT / Claude).
+/// Each tab owns its own WebView2 and its own persistent profile folder,
+/// so logins survive restarts and the services stay separate.
+/// The Muse tab keeps using the profile folder of the previous
+/// single-service version, so its existing sign-in is not lost.
+/// Tabs are created up front but each WebView2 is initialised (and its
+/// home page loaded) only when the tab is first selected.
+/// </summary>
 public sealed class MainForm : Form
 {
-    private const string HomeUrl = "https://muse.ai/";
-    private readonly WebView2 _webView = new() { Dock = DockStyle.Fill };
+    private sealed record ServiceTab(string Title, string HomeUrl, string ProfileFolderName);
+
+    private static readonly ServiceTab[] Services =
+    {
+        // ProfileFolderName "" = the legacy root folder used by v1.0 for Muse.
+        new("Muse", "https://muse.ai/", ""),
+        new("ChatGPT", "https://chatgpt.com/", "ChatGPT"),
+        new("Claude", "https://claude.ai/", "Claude"),
+    };
+
+    private readonly TabControl _tabs = new() { Dock = DockStyle.Fill };
+    private readonly Dictionary<TabPage, (ServiceTab Service, WebView2 View, bool Started, bool HandlersAttached)> _pages = new();
 
     public MainForm()
     {
-        Text = "Muse";
+        Text = "AI Wrapper";
         Width = 1280;
         Height = 860;
         StartPosition = FormStartPosition.CenterScreen;
-        Controls.Add(_webView);
-        Load += OnLoad;
+
+        foreach (var service in Services)
+        {
+            var page = new TabPage(service.Title);
+            var view = new WebView2 { Dock = DockStyle.Fill };
+            page.Controls.Add(view);
+            _pages[page] = (service, view, false, false);
+            _tabs.TabPages.Add(page);
+        }
+
+        Controls.Add(_tabs);
+        _tabs.SelectedIndexChanged += async (_, _) => await StartSelectedTabAsync();
+        Load += async (_, _) => await StartSelectedTabAsync();
     }
 
-    private async void OnLoad(object? sender, EventArgs e)
+    private async Task StartSelectedTabAsync()
     {
+        if (_tabs.SelectedTab is not { } page || !_pages.TryGetValue(page, out var entry))
+            return;
+        if (entry.Started)
+        {
+            // Already running: just refresh the window caption for this tab.
+            if (entry.View.CoreWebView2 is { } running)
+                Text = running.DocumentTitle ?? "AI Wrapper";
+            return;
+        }
+        _pages[page] = (entry.Service, entry.View, true, entry.HandlersAttached);
+
         try
         {
-            // Persistent profile under %LOCALAPPDATA% so the sign-in survives restarts.
-            string userDataFolder = Path.Combine(
+            string baseFolder = Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "MuseWrapper", "WebView2");
+            string userDataFolder = entry.Service.ProfileFolderName.Length == 0
+                ? baseFolder
+                : Path.Combine(baseFolder, entry.Service.ProfileFolderName);
             Directory.CreateDirectory(userDataFolder);
 
             var env = await CoreWebView2Environment.CreateAsync(null, userDataFolder);
-            await _webView.EnsureCoreWebView2Async(env);
+            if (IsDisposed || entry.View.IsDisposed)
+                return;
+            await entry.View.EnsureCoreWebView2Async(env);
+            if (IsDisposed || entry.View.IsDisposed)
+                return;
 
-            var core = _webView.CoreWebView2;
+            var core = entry.View.CoreWebView2;
             core.Settings.AreDevToolsEnabled = true;
             core.Settings.IsStatusBarEnabled = false;
 
-            core.NavigationStarting += OnNavigationStarting;
-            core.NewWindowRequested += OnNewWindowRequested;
-            core.DocumentTitleChanged += (_, _) => Text = core.DocumentTitle ?? "Muse";
+            if (!entry.HandlersAttached)
+            {
+                _pages[page] = (entry.Service, entry.View, true, true);
+                core.NavigationStarting += OnNavigationStarting;
+                core.NewWindowRequested += (sender, e) => OnNewWindowRequested(entry.View, e);
+                core.DocumentTitleChanged += (_, _) =>
+                {
+                    if (!IsDisposed && _tabs.SelectedTab == page)
+                        Text = core.DocumentTitle ?? "AI Wrapper";
+                };
+            }
 
-            core.Navigate(HomeUrl);
+            core.Navigate(entry.Service.HomeUrl);
         }
         catch (Exception ex)
         {
-            MessageBox.Show(
-                "WebView2 could not be started.\r\n" + ex.Message,
-                "Muse", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            // Allow a retry on the next selection change. HandlersAttached
+            // is preserved so a retry never registers a handler twice.
+            var current = _pages[page];
+            _pages[page] = (current.Service, current.View, false, current.HandlersAttached);
+            if (!IsDisposed)
+            {
+                MessageBox.Show(
+                    "WebView2 could not be started.\r\n" + ex.Message,
+                    entry.Service.Title, MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
         }
     }
 
@@ -60,13 +122,13 @@ public sealed class MainForm : Form
         }
     }
 
-    private void OnNewWindowRequested(object? sender, CoreWebView2NewWindowRequestedEventArgs e)
+    private static void OnNewWindowRequested(WebView2 view, CoreWebView2NewWindowRequestedEventArgs e)
     {
-        // Keep target=_blank links inside the app; non-web schemes go outside.
+        // Keep target=_blank links inside the same tab; non-web schemes go outside.
         e.Handled = true;
         if (IsWebUri(e.Uri))
         {
-            _webView.CoreWebView2.Navigate(e.Uri);
+            view.CoreWebView2.Navigate(e.Uri);
         }
         else
         {

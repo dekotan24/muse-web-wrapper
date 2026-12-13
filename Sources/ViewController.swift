@@ -1,8 +1,29 @@
 import UIKit
 import WebKit
 
-/// A minimal full-screen WKWebView wrapper for the Muse web app.
+/// One wrapped web service shown in a tab.
+struct WebService {
+    let title: String
+    let homeURL: URL
+    let symbolName: String
+
+    static let all: [WebService] = [
+        WebService(title: "Muse",
+                   homeURL: URL(string: "https://muse.ai/")!,
+                   symbolName: "sparkles"),
+        WebService(title: "ChatGPT",
+                   homeURL: URL(string: "https://chatgpt.com/")!,
+                   symbolName: "message.fill"),
+        WebService(title: "Claude",
+                   homeURL: URL(string: "https://claude.ai/")!,
+                   symbolName: "sun.max.fill"),
+    ]
+}
+
+/// A minimal full-screen WKWebView wrapper for one web service.
 /// - Persistent data store, so the login session survives restarts.
+///   The default store is shared between tabs, but WebKit keeps
+///   cookies partitioned by domain, so the services stay separate.
 /// - Safari user agent, so the site treats it like Mobile Safari
 ///   (some login flows reject the default WKWebView user agent).
 /// - Media capture (mic/camera) is granted for voice input features.
@@ -10,14 +31,34 @@ import WebKit
 /// - File downloads are handed to the default browser; blob/data
 ///   downloads, which only exist inside the page, are downloaded
 ///   in-app and handed to the share sheet when finished.
+/// Instances stay alive in the tab bar, so switching tabs does not
+/// reload the page or lose scroll / input state.
 class ViewController: UIViewController {
 
-    private let homeURL = URL(string: "https://muse.ai/")!
+    let service: WebService
 
     private var webView: WKWebView!
     private var progressView: UIProgressView!
     private var progressObservation: NSKeyValueObservation?
     private var downloadURLs: [ObjectIdentifier: URL] = [:]
+    private var didLoadHome = false
+    /// A finished download whose share sheet could not be shown yet
+    /// (this tab was in the background, or another sheet was up).
+    /// Shown when this tab becomes visible again.
+    private var pendingShareURL: URL?
+
+    init(service: WebService) {
+        self.service = service
+        super.init(nibName: nil, bundle: nil)
+        title = service.title
+        tabBarItem = UITabBarItem(title: service.title,
+                                  image: UIImage(systemName: service.symbolName),
+                                  selectedImage: UIImage(systemName: service.symbolName))
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -29,12 +70,12 @@ class ViewController: UIViewController {
         config.mediaTypesRequiringUserActionForPlayback = []
         config.preferences.javaScriptCanOpenWindowsAutomatically = true
 
-        // The site ships a viewport that disables pinch zoom inside app web
-        // views. Relax ONLY the zoom restrictions in the page's own viewport
-        // (every viewport meta there is), preserving its other settings
-        // (width, initial-scale, viewport-fit, ...) so the page layout —
-        // header included — stays exactly as the site intends. Keep
-        // re-applying if the page rewrites the meta later.
+        // Some sites ship a viewport that disables pinch zoom inside app
+        // web views. Relax ONLY the zoom restrictions in the page's own
+        // viewport (every viewport meta there is), preserving its other
+        // settings (width, initial-scale, viewport-fit, ...) so the page
+        // layout — header included — stays exactly as the site intends.
+        // Keep re-applying if the page rewrites the meta later.
         let zoomScript = WKUserScript(source: """
             (function() {
               function relaxed(content) {
@@ -113,11 +154,45 @@ class ViewController: UIViewController {
             self.progressView.alpha = progress >= 1.0 ? 0 : 1
         }
 
-        webView.load(URLRequest(url: homeURL))
+        loadHomeIfNeeded()
+    }
+
+    /// Load the home page once. Tabs other than the first one are only
+    /// loaded when first selected (viewDidLoad runs then), so startup
+    /// stays as light as the old single-service app.
+    func loadHomeIfNeeded() {
+        guard !didLoadHome, webView != nil else { return }
+        didLoadHome = true
+        webView.load(URLRequest(url: service.homeURL))
     }
 
     @objc private func reloadFromRefresh(_ sender: UIRefreshControl) {
         webView.reload()
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        presentPendingShareIfNeeded()
+    }
+
+    private func presentPendingShareIfNeeded() {
+        guard let url = pendingShareURL,
+              presentedViewController == nil,
+              viewIfLoaded?.window != nil,
+              tabBarController?.selectedViewController === self else { return }
+        pendingShareURL = nil
+        let share = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        share.popoverPresentationController?.sourceView = webView
+        present(share, animated: true)
+    }
+}
+
+/// Root tab bar: one persistent tab per service.
+class RootTabBarController: UITabBarController {
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        viewControllers = WebService.all.map { ViewController(service: $0) }
+        selectedIndex = 0
     }
 }
 
@@ -253,9 +328,11 @@ extension ViewController: WKDownloadDelegate {
     func downloadDidFinish(_ download: WKDownload) {
         let url = downloadURLs.removeValue(forKey: ObjectIdentifier(download)) ?? download.progress.fileURL
         guard let url = url else { return }
-        let share = UIActivityViewController(activityItems: [url], applicationActivities: nil)
-        share.popoverPresentationController?.sourceView = webView
-        present(share, animated: true)
+        // If this tab is in the background (or a sheet is already up),
+        // keep the file and offer the share sheet when the tab becomes
+        // visible again instead of dropping it silently.
+        pendingShareURL = url
+        presentPendingShareIfNeeded()
     }
 
     func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
