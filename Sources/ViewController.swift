@@ -28,6 +28,31 @@ class ViewController: UIViewController {
         config.mediaTypesRequiringUserActionForPlayback = []
         config.preferences.javaScriptCanOpenWindowsAutomatically = true
 
+        // The site ships a viewport that disables pinch zoom inside app web
+        // views. Rewrite it (and keep it rewritten if the page touches it)
+        // so the user can pinch to zoom like in a browser.
+        let zoomScript = WKUserScript(source: """
+            (function() {
+              var desired = 'width=device-width, initial-scale=1.0, maximum-scale=5.0, user-scalable=yes';
+              function fixViewport() {
+                var meta = document.querySelector('meta[name="viewport"]');
+                if (!meta) {
+                  meta = document.createElement('meta');
+                  meta.setAttribute('name', 'viewport');
+                  document.head.appendChild(meta);
+                }
+                if (meta.getAttribute('content') !== desired) {
+                  meta.setAttribute('content', desired);
+                }
+              }
+              fixViewport();
+              new MutationObserver(fixViewport).observe(document.head, {
+                childList: true, subtree: true, attributes: true, attributeFilter: ['content']
+              });
+            })();
+            """, injectionTime: .atDocumentEnd, forMainFrameOnly: true)
+        config.userContentController.addUserScript(zoomScript)
+
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.customUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 16_6 like Mac OS X) "
             + "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.6 Mobile/15E148 Safari/604.1"
