@@ -6,9 +6,10 @@ import WebKit
 /// - Safari user agent, so the site treats it like Mobile Safari
 ///   (some login flows reject the default WKWebView user agent).
 /// - Media capture (mic/camera) is granted for voice input features.
-/// - Links that would open a new window are loaded in the same view.
-/// - Responses the web view cannot display become downloads and are
-///   handed to the share sheet when finished.
+/// - Links that would open a new window open in the default browser.
+/// - File downloads are handed to the default browser; blob/data
+///   downloads, which only exist inside the page, are downloaded
+///   in-app and handed to the share sheet when finished.
 class ViewController: UIViewController {
 
     private let homeURL = URL(string: "https://muse.ai/")!
@@ -119,9 +120,16 @@ extension ViewController: WKNavigationDelegate {
             decisionHandler(.cancel)
             return
         }
-        // Links the site marks as downloads (download attribute etc.).
+        // Links the site marks as downloads (download attribute etc.) are
+        // handed to the default browser. blob/data URLs only exist inside
+        // this page, so those stay in-app.
         if navigationAction.shouldPerformDownload {
-            decisionHandler(.download)
+            if scheme == "http" || scheme == "https" {
+                UIApplication.shared.open(url, options: [:], completionHandler: nil)
+                decisionHandler(.cancel)
+            } else {
+                decisionHandler(.download)
+            }
             return
         }
         decisionHandler(.allow)
@@ -137,6 +145,15 @@ extension ViewController: WKNavigationDelegate {
                  decidePolicyFor navigationResponse: WKNavigationResponse,
                  decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
         if !navigationResponse.canShowMIMEType {
+            // Undisplayable responses are file downloads: hand http(s) ones
+            // to the default browser, keep blob/data ones in-app.
+            if let url = navigationResponse.response.url,
+               let scheme = url.scheme?.lowercased(),
+               scheme == "http" || scheme == "https" {
+                UIApplication.shared.open(url, options: [:], completionHandler: nil)
+                decisionHandler(.cancel)
+                return
+            }
             decisionHandler(.download)
             return
         }
@@ -170,13 +187,14 @@ extension ViewController: WKNavigationDelegate {
 
 extension ViewController: WKUIDelegate {
 
-    // Links with target="_blank" would otherwise go nowhere; load them here.
+    // New-window links (target="_blank", window.open) open in the
+    // default browser instead of being squeezed into this single view.
     func webView(_ webView: WKWebView,
                  createWebViewWith configuration: WKWebViewConfiguration,
                  for navigationAction: WKNavigationAction,
                  windowFeatures: WKWindowFeatures) -> WKWebView? {
-        if navigationAction.targetFrame == nil {
-            webView.load(navigationAction.request)
+        if let url = navigationAction.request.url {
+            UIApplication.shared.open(url, options: [:], completionHandler: nil)
         }
         return nil
     }
