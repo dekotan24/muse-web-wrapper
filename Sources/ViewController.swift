@@ -3,21 +3,77 @@ import WebKit
 
 /// One wrapped web service shown in a tab.
 struct WebService {
+    let id: String
     let title: String
     let homeURL: URL
     let symbolName: String
 
     static let all: [WebService] = [
-        WebService(title: "Muse",
+        WebService(id: "muse", title: "Muse",
                    homeURL: URL(string: "https://muse.ai/")!,
-                   symbolName: "sparkles"),
-        WebService(title: "ChatGPT",
+                   symbolName: "infinity"),
+        WebService(id: "chatgpt", title: "ChatGPT",
                    homeURL: URL(string: "https://chatgpt.com/")!,
                    symbolName: "message.fill"),
-        WebService(title: "Claude",
+        WebService(id: "claude", title: "Claude",
                    homeURL: URL(string: "https://claude.ai/")!,
                    symbolName: "sun.max.fill"),
+        WebService(id: "gemini", title: "Gemini",
+                   homeURL: URL(string: "https://gemini.google.com/app")!,
+                   symbolName: "sparkles"),
     ]
+
+    static func byID(_ id: String) -> WebService? {
+        all.first { $0.id == id }
+    }
+}
+
+/// User's tab customisation: display order + hidden services,
+/// persisted in UserDefaults. Edited from the Settings tab.
+enum ServicePreferences {
+    private static let orderKey = "serviceOrder"
+    private static let hiddenKey = "hiddenServices"
+
+    /// All services in the user's order (unknown / missing ids are
+    /// normalised against the built-in list, so new services appear
+    /// at the end after an app update).
+    static func orderedServices() -> [WebService] {
+        let saved = UserDefaults.standard.stringArray(forKey: orderKey) ?? []
+        var result: [WebService] = []
+        for id in saved {
+            if let service = WebService.byID(id), !result.contains(where: { $0.id == id }) {
+                result.append(service)
+            }
+        }
+        for service in WebService.all where !result.contains(where: { $0.id == service.id }) {
+            result.append(service)
+        }
+        return result
+    }
+
+    static func hiddenIDs() -> Set<String> {
+        Set(UserDefaults.standard.stringArray(forKey: hiddenKey) ?? [])
+    }
+
+    /// The hidden set actually in effect. If the saved state hides
+    /// every service (broken / inconsistent), it is treated as
+    /// "nothing hidden" everywhere — tab bar and Settings alike —
+    /// so the two never disagree.
+    static func effectiveHiddenIDs() -> Set<String> {
+        let hidden = hiddenIDs()
+        let allIDs = Set(WebService.all.map { $0.id })
+        return hidden.isSuperset(of: allIDs) ? [] : hidden
+    }
+
+    static func visibleServices() -> [WebService] {
+        let hidden = effectiveHiddenIDs()
+        return orderedServices().filter { !hidden.contains($0.id) }
+    }
+
+    static func save(order: [WebService], hidden: Set<String>) {
+        UserDefaults.standard.set(order.map { $0.id }, forKey: orderKey)
+        UserDefaults.standard.set(Array(hidden), forKey: hiddenKey)
+    }
 }
 
 /// A minimal full-screen WKWebView wrapper for one web service.
@@ -192,8 +248,15 @@ class ViewController: UIViewController {
     }
 }
 
-/// Root tab bar: one persistent tab per service.
+/// Root tab bar: one persistent tab per visible service, plus the
+/// Settings tab (always present, always last).
 class RootTabBarController: UITabBarController {
+    /// Web view controllers are kept per service id, so hiding,
+    /// showing or reordering tabs never destroys a loaded page or
+    /// its login session.
+    private var serviceControllers: [String: ViewController] = [:]
+    private let settingsController = SettingsViewController()
+
     override func viewDidLoad() {
         super.viewDidLoad()
         // Opaque tab bar: a translucent one lets child views extend
@@ -207,8 +270,182 @@ class RootTabBarController: UITabBarController {
             tabBar.standardAppearance = appearance
             tabBar.scrollEdgeAppearance = appearance
         }
-        viewControllers = WebService.all.map { ViewController(service: $0) }
-        selectedIndex = 0
+        reloadTabs()
+    }
+
+    /// Rebuild the tab list from the saved preferences, reusing the
+    /// existing web view controllers. Selection is preserved where
+    /// possible (the Settings tab stays selected when called from it).
+    func reloadTabs() {
+        let wasOnSettings = (selectedViewController === settingsController)
+        let selectedServiceID = (selectedViewController as? ViewController)?.service.id
+
+        var controllers: [UIViewController] = []
+        for service in ServicePreferences.visibleServices() {
+            if let existing = serviceControllers[service.id] {
+                controllers.append(existing)
+            } else {
+                let controller = ViewController(service: service)
+                serviceControllers[service.id] = controller
+                controllers.append(controller)
+            }
+        }
+        controllers.append(settingsController)
+        viewControllers = controllers
+
+        if wasOnSettings {
+            selectedViewController = settingsController
+        } else if let id = selectedServiceID,
+                  let controller = serviceControllers[id],
+                  controllers.contains(where: { $0 === controller }) {
+            selectedViewController = controller
+        } else {
+            selectedIndex = 0
+        }
+    }
+}
+
+/// Settings tab: show / hide each service and reorder the tabs.
+/// Changes apply immediately and are saved to UserDefaults.
+class SettingsViewController: UIViewController, UITableViewDataSource, UITableViewDelegate {
+
+    private let tableView = UITableView(frame: .zero, style: .insetGrouped)
+    private var services: [WebService] = ServicePreferences.orderedServices()
+    private var hidden: Set<String> = ServicePreferences.effectiveHiddenIDs()
+
+    init() {
+        super.init(nibName: nil, bundle: nil)
+        title = "設定"
+        tabBarItem = UITabBarItem(title: "設定",
+                                  image: UIImage(systemName: "gearshape.fill"),
+                                  selectedImage: UIImage(systemName: "gearshape.fill"))
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .systemBackground
+
+        let header = UIView()
+        let titleLabel = UILabel()
+        titleLabel.text = "タブの表示と並び順"
+        titleLabel.font = .preferredFont(forTextStyle: .headline)
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+        header.addSubview(titleLabel)
+
+        let editButton = UIButton(type: .system)
+        editButton.setTitle("並び替え", for: .normal)
+        editButton.addTarget(self, action: #selector(toggleEditing(_:)), for: .touchUpInside)
+        editButton.translatesAutoresizingMaskIntoConstraints = false
+        header.addSubview(editButton)
+
+        header.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(header)
+
+        tableView.dataSource = self
+        tableView.delegate = self
+        tableView.register(UITableViewCell.self, forCellReuseIdentifier: "service")
+        tableView.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(tableView)
+
+        NSLayoutConstraint.activate([
+            header.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            header.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
+            header.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
+            header.heightAnchor.constraint(equalToConstant: 44),
+            titleLabel.leadingAnchor.constraint(equalTo: header.leadingAnchor),
+            titleLabel.centerYAnchor.constraint(equalTo: header.centerYAnchor),
+            editButton.trailingAnchor.constraint(equalTo: header.trailingAnchor),
+            editButton.centerYAnchor.constraint(equalTo: header.centerYAnchor),
+            tableView.topAnchor.constraint(equalTo: header.bottomAnchor),
+            tableView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            tableView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            tableView.trailingAnchor.constraint(equalTo: view.trailingAnchor)
+        ])
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        // Pick up any state normalised since this tab was last shown.
+        services = ServicePreferences.orderedServices()
+        hidden = ServicePreferences.effectiveHiddenIDs()
+        tableView.reloadData()
+    }
+
+    @objc private func toggleEditing(_ sender: UIButton) {
+        let editing = !tableView.isEditing
+        tableView.setEditing(editing, animated: true)
+        sender.setTitle(editing ? "完了" : "並び替え", for: .normal)
+    }
+
+    private func applyChanges() {
+        ServicePreferences.save(order: services, hidden: hidden)
+        (tabBarController as? RootTabBarController)?.reloadTabs()
+    }
+
+    @objc private func visibilityChanged(_ sender: UISwitch) {
+        guard let service = WebService.byID(sender.accessibilityIdentifier ?? "") else { return }
+        if sender.isOn {
+            hidden.remove(service.id)
+        } else {
+            let visibleCount = services.filter { !hidden.contains($0.id) }.count
+            if visibleCount <= 1 {
+                // At least one service tab must stay visible.
+                sender.setOn(true, animated: true)
+                let alert = UIAlertController(title: nil,
+                                              message: "タブは最低1つ表示が必要です",
+                                              preferredStyle: .alert)
+                alert.addAction(UIAlertAction(title: "OK", style: .default))
+                present(alert, animated: true)
+                return
+            }
+            hidden.insert(service.id)
+        }
+        applyChanges()
+    }
+
+    // MARK: UITableViewDataSource
+
+    func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
+        services.count
+    }
+
+    func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let cell = tableView.dequeueReusableCell(withIdentifier: "service", for: indexPath)
+        let service = services[indexPath.row]
+        cell.textLabel?.text = service.title
+        cell.selectionStyle = .none
+        let toggle = UISwitch()
+        toggle.isOn = !hidden.contains(service.id)
+        toggle.accessibilityIdentifier = service.id
+        toggle.addTarget(self, action: #selector(visibilityChanged(_:)), for: .valueChanged)
+        cell.accessoryView = toggle
+        return cell
+    }
+
+    func tableView(_ tableView: UITableView, canMoveRowAt indexPath: IndexPath) -> Bool {
+        true
+    }
+
+    func tableView(_ tableView: UITableView,
+                   moveRowAt sourceIndexPath: IndexPath,
+                   to destinationIndexPath: IndexPath) {
+        let moved = services.remove(at: sourceIndexPath.row)
+        services.insert(moved, at: destinationIndexPath.row)
+        applyChanges()
+    }
+
+    // Reordering only; rows are not deletable from the edit mode.
+    func tableView(_ tableView: UITableView,
+                   editingStyleForRowAt indexPath: IndexPath) -> UITableViewCell.EditingStyle {
+        .none
+    }
+
+    func tableView(_ tableView: UITableView, shouldIndentWhileEditingRowAt indexPath: IndexPath) -> Bool {
+        false
     }
 }
 

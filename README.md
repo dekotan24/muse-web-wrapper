@@ -1,14 +1,20 @@
-# AI Web Wrapper (Muse / ChatGPT / Claude)
+# AI Web Wrapper (Muse / ChatGPT / Claude / Gemini)
 
-A tiny personal app that wraps three AI web apps — Muse
-(https://muse.ai/), ChatGPT (https://chatgpt.com/) and Claude
-(https://claude.ai/) — in WebViews, one tab per service, for devices
-that cannot install the official apps (e.g. iOS 16.6). This is an
-original, unofficial wrapper — it contains no code or assets from the
-official apps.
+A tiny personal app that wraps four AI web apps — Muse
+(https://muse.ai/), ChatGPT (https://chatgpt.com/), Claude
+(https://claude.ai/) and Gemini (https://gemini.google.com/) — in
+WebViews, one tab per service, for devices that cannot install the
+official apps (e.g. iOS 16.6). This is an original, unofficial
+wrapper — it contains no code or assets from the official apps.
 
 Switching tabs does not reload the page: each tab keeps its own
 WebView alive, so scroll position, drafts and login sessions are kept.
+
+A Settings tab (always present, always last) lets the user show or
+hide each service tab and change the tab order. The choices are
+saved (UserDefaults on iOS, settings.json on Windows) and apply
+immediately; hiding or reordering never destroys a loaded page.
+At least one service tab always stays visible.
 
 ## iOS
 
@@ -48,7 +54,8 @@ with TrollStore. Requires iOS 16.0 or later.
 
 ## Windows
 
-`Windows/` contains a WebView2 version with the same three tabs.
+`Windows/` contains a WebView2 version with the same four tabs
+and the same Settings tab.
 Each service gets its own persistent profile folder under
 `%LOCALAPPDATA%\MuseWrapper\WebView2\` — the Muse tab keeps using
 the folder of the previous single-service version, so its sign-in
