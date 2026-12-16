@@ -1,0 +1,82 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'Android/**'
+      - '.github/workflows/build-android.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Prepare signing keystore (from secrets, if set)
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/aiwrapper-release.jks"
+            echo "ANDROID_KEYSTORE_FILE=$RUNNER_TEMP/aiwrapper-release.jks" >> "$GITHUB_ENV"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+          fi
+        id: signing
+
+      - name: Build APK
+        working-directory: Android
+        env:
+          BUILD_VERSION_CODE: ${{ github.run_number }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -o pipefail
+          if [ "${{ steps.signing.outputs.signed }}" = "true" ]; then
+            gradle :app:assembleRelease --stacktrace 2>&1 | tee ../build-android.log
+            cp app/build/outputs/apk/release/app-release.apk ../AIWrapper.apk
+          else
+            gradle :app:assembleDebug --stacktrace 2>&1 | tee ../build-android.log
+            cp app/build/outputs/apk/debug/app-debug.apk ../AIWrapper.apk
+          fi
+
+      - name: Upload artifact
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: AIWrapper-apk
+          path: AIWrapper.apk
+
+      - name: Publish release (APK and/or build log)
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="android-build-${{ github.run_number }}"
+          FILES=""
+          if [ -f AIWrapper.apk ]; then FILES="AIWrapper.apk"; fi
+          if [ -f build-android.log ]; then FILES="$FILES build-android.log"; fi
+          if [ -z "$FILES" ]; then echo "Nothing to publish"; exit 0; fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" $FILES --clobber
+          else
+            gh release create "$TAG" $FILES --target "$GITHUB_SHA" \
+              --title "Android build ${{ github.run_number }}" \
+              --notes "AI Wrapper for Android (WebView APK for sideloading, Android 8.0+). Built from commit ${{ github.sha }}. If the build failed, only build-android.log is attached."
+          fi

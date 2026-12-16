@@ -1,0 +1,2 @@
+rootProject.name = 'AIWrapper'
+include ':app'

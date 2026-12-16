@@ -62,6 +62,15 @@ the folder of the previous single-service version, so its sign-in
 survives. Built by GitHub Actions into `MuseWrapper-Windows.zip`
 (Release `win-build-<run number>`).
 
+## Android
+
+`Android/` contains a plain-Java WebView version (framework widgets
+only, no AndroidX) with the same four tabs and Settings tab, and the
+same image-only pinch zoom rule. Built by GitHub Actions into
+`AIWrapper.apk` (Release `android-build-<run number>`), Android 8.0+.
+The APK is signed with a fixed key kept in repository secrets, so
+new builds install over the old one without losing sign-ins.
+
 ## Notes
 
 - Push notifications and other native integrations of the official

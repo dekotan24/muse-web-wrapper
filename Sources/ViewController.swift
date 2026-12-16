@@ -222,6 +222,7 @@ class ViewController: UIViewController {
 
                 // If the site has its own viewport meta, ours (created
                 // for a meta-less image document) is not needed.
+                var hasCreated = false;
                 metas.forEach(function(meta) {
                   if (!meta[CREATED]) return;
                   if (siteMetas.length > 0) { meta.remove(); return; }
@@ -232,11 +233,12 @@ class ViewController: UIViewController {
                     siteMetas.push(meta);
                     return;
                   }
-                  if (!zoom) meta.remove();
+                  if (!zoom) { meta.remove(); return; }
+                  hasCreated = true;
                 });
 
                 if (siteMetas.length === 0) {
-                  if (zoom && document.head) {
+                  if (zoom && !hasCreated && document.head) {
                     var created = document.createElement('meta');
                     created.setAttribute('name', 'viewport');
                     created.setAttribute('content', RELAXED_CONTENT);

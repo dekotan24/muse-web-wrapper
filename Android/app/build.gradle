@@ -1,0 +1,45 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'work.fanet.aiwrapper'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'work.fanet.aiwrapper'
+        minSdk 26
+        targetSdk 34
+        // CI passes its run number so every distributed build is
+        // distinguishable and installable over the previous one.
+        versionCode (System.getenv('BUILD_VERSION_CODE') ?: '1').toInteger()
+        versionName '1.2.1'
+    }
+
+    signingConfigs {
+        release {
+            // Provided by CI from repository secrets; absent for local
+            // builds, which then produce an unsigned release APK.
+            if (System.getenv('ANDROID_KEYSTORE_FILE')) {
+                storeFile file(System.getenv('ANDROID_KEYSTORE_FILE'))
+                storePassword System.getenv('ANDROID_KEYSTORE_PASSWORD')
+                keyAlias System.getenv('ANDROID_KEY_ALIAS') ?: 'aiwrapper'
+                keyPassword System.getenv('ANDROID_KEY_PASSWORD')
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            if (System.getenv('ANDROID_KEYSTORE_FILE')) {
+                signingConfig signingConfigs.release
+            }
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
