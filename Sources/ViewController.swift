@@ -126,14 +126,27 @@ class ViewController: UIViewController {
         config.mediaTypesRequiringUserActionForPlayback = []
         config.preferences.javaScriptCanOpenWindowsAutomatically = true
 
-        // Some sites ship a viewport that disables pinch zoom inside app
-        // web views. Relax ONLY the zoom restrictions in the page's own
-        // viewport (every viewport meta there is), preserving its other
-        // settings (width, initial-scale, viewport-fit, ...) so the page
-        // layout — header included — stays exactly as the site intends.
-        // Keep re-applying if the page rewrites the meta later.
+        // Pinch zoom is enabled ONLY while an image is being viewed,
+        // and disabled everywhere else (the sites ship viewports that
+        // disable zoom, which is what we want for the normal chat UI —
+        // no accidental zooming while chatting).
+        //
+        // "Image viewing" is detected as either:
+        //   - the page itself is an image document (direct image URL), or
+        //   - a large image is shown inside a fixed overlay / dialog
+        //     (the lightbox-style viewer the sites open on tap).
+        // While detected, ONLY the zoom restrictions in the page's own
+        // viewport are relaxed, preserving its other settings (width,
+        // initial-scale, viewport-fit, ...) so the page layout stays
+        // exactly as the site intends. When the viewer closes, the
+        // original viewport is restored, which disables zoom again.
         let zoomScript = WKUserScript(source: """
             (function() {
+              var ORIG = '__aiwrapper_orig';   // last site-authored content
+              var LAST = '__aiwrapper_last';   // last content WE wrote
+              var CREATED = '__aiwrapper_created';
+              var RELAXED_CONTENT = 'width=device-width, initial-scale=1.0, maximum-scale=5.0, user-scalable=yes';
+
               function relaxed(content) {
                 var parts = [];
                 (content || '').split(',').forEach(function(p) {
@@ -146,26 +159,141 @@ class ViewController: UIViewController {
                 parts.push('user-scalable=yes');
                 return parts.join(', ');
               }
-              function fixViewport() {
-                var metas = document.querySelectorAll('meta[name="viewport"]');
-                if (metas.length === 0) {
-                  var meta = document.createElement('meta');
-                  meta.setAttribute('name', 'viewport');
-                  meta.setAttribute('content', 'width=device-width, initial-scale=1.0, maximum-scale=5.0, user-scalable=yes');
-                  document.head.appendChild(meta);
+
+              function isVisible(el) {
+                if (!el.getClientRects || el.getClientRects().length === 0) return false;
+                var style = window.getComputedStyle(el);
+                return style && style.display !== 'none' && style.visibility !== 'hidden'
+                  && parseFloat(style.opacity || '1') > 0.05;
+              }
+
+              // True only for an ACTIVE overlay: an open dialog, or a
+              // visible fixed/absolute container that covers most of
+              // the viewport. A fixed app shell around normal inline
+              // content does not count — its covering element is the
+              // layout root, checked via the image's own container
+              // chain stopping at the overlay element itself.
+              function overlayCoversViewport(el, vw, vh) {
+                var node = el.parentElement;
+                while (node && node !== document.body && node !== document.documentElement) {
+                  if (node.tagName === 'DIALOG') {
+                    return node.open === true && isVisible(node);
+                  }
+                  if (node.getAttribute && node.getAttribute('role') === 'dialog') {
+                    if (isVisible(node)) return true;
+                  }
+                  var style = window.getComputedStyle(node);
+                  if (style && (style.position === 'fixed' || style.position === 'absolute')) {
+                    var rect = node.getBoundingClientRect();
+                    if (rect.width >= vw * 0.8 && rect.height >= vh * 0.8 && isVisible(node)) {
+                      return true;
+                    }
+                  }
+                  node = node.parentElement;
+                }
+                return false;
+              }
+
+              function isImageViewing() {
+                if (document.contentType && document.contentType.indexOf('image/') === 0) {
+                  return true;
+                }
+                var vw = window.innerWidth, vh = window.innerHeight;
+                if (!vw || !vh) return false;
+                var imgs = document.querySelectorAll('img, canvas');
+                for (var i = 0; i < imgs.length; i++) {
+                  var img = imgs[i];
+                  if (!isVisible(img)) continue;
+                  var rect = img.getBoundingClientRect();
+                  // Large on screen (letterboxed wide images are short,
+                  // hence the low height bound) and actually in view.
+                  if (rect.width < vw * 0.85 || rect.height < vh * 0.25) continue;
+                  if (rect.bottom <= 0 || rect.top >= vh || rect.right <= 0 || rect.left >= vw) continue;
+                  if (overlayCoversViewport(img, vw, vh)) return true;
+                }
+                return false;
+              }
+
+              function applyViewport() {
+                var zoom = isImageViewing();
+                var metas = Array.prototype.slice.call(
+                  document.querySelectorAll('meta[name="viewport"]'));
+                var siteMetas = metas.filter(function(m) { return !m[CREATED]; });
+
+                // If the site has its own viewport meta, ours (created
+                // for a meta-less image document) is not needed.
+                metas.forEach(function(meta) {
+                  if (!meta[CREATED]) return;
+                  if (siteMetas.length > 0) { meta.remove(); return; }
+                  var current = meta.getAttribute('content');
+                  if (current !== RELAXED_CONTENT) {
+                    // The site adopted/rewrote it: hand ownership over.
+                    delete meta[CREATED];
+                    siteMetas.push(meta);
+                    return;
+                  }
+                  if (!zoom) meta.remove();
+                });
+
+                if (siteMetas.length === 0) {
+                  if (zoom && document.head) {
+                    var created = document.createElement('meta');
+                    created.setAttribute('name', 'viewport');
+                    created.setAttribute('content', RELAXED_CONTENT);
+                    created[CREATED] = true;
+                    document.head.appendChild(created);
+                  }
                   return;
                 }
-                metas.forEach(function(meta) {
-                  var next = relaxed(meta.getAttribute('content'));
-                  if (meta.getAttribute('content') !== next) {
-                    meta.setAttribute('content', next);
+
+                siteMetas.forEach(function(meta) {
+                  var current = meta.getAttribute('content');
+                  // If the content differs from what we last wrote,
+                  // the site changed it: adopt that as the original
+                  // and never fight the site over it.
+                  if (meta[LAST] === undefined || current !== meta[LAST]) {
+                    meta[ORIG] = current;
+                    delete meta[LAST];
+                  }
+                  if (zoom) {
+                    var next = relaxed(meta[ORIG] || '');
+                    if (current !== next) {
+                      meta[LAST] = next;
+                      meta.setAttribute('content', next);
+                    } else {
+                      meta[LAST] = current;
+                    }
+                  } else if (meta[LAST] !== undefined) {
+                    // We had relaxed it; restore the site's own value
+                    // exactly once, then leave the meta alone.
+                    if (current !== meta[ORIG]) {
+                      meta.setAttribute('content', meta[ORIG]);
+                    }
+                    delete meta[LAST];
                   }
                 });
               }
-              fixViewport();
-              new MutationObserver(fixViewport).observe(document.head, {
-                childList: true, subtree: true, attributes: true, attributeFilter: ['content']
+
+              var scheduled = false;
+              function scheduleApply() {
+                if (scheduled) return;
+                scheduled = true;
+                setTimeout(function() {
+                  scheduled = false;
+                  applyViewport();
+                }, 150);
+              }
+
+              applyViewport();
+              // Lightboxes open/close by adding nodes or toggling
+              // attributes anywhere in the document.
+              new MutationObserver(scheduleApply).observe(document.documentElement, {
+                childList: true, subtree: true, attributes: true,
+                attributeFilter: ['content', 'class', 'style', 'open', 'hidden', 'src']
               });
+              // Safety net for changes the observer filters out
+              // (e.g. an image finishing loading and growing).
+              setInterval(applyViewport, 2000);
             })();
             """, injectionTime: .atDocumentEnd, forMainFrameOnly: true)
         config.userContentController.addUserScript(zoomScript)
