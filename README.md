@@ -40,9 +40,11 @@ The app is built unsigned by GitHub Actions (macOS runner):
    into the asset catalog.
 2. XcodeGen generates the Xcode project from `project.yml`.
 3. `xcodebuild` builds with code signing disabled.
-4. The `.app` is zipped into `MuseWrapper.ipa` and attached to a
-   GitHub Release named `build-<run number>` together with
-   `build.log`.
+4. The `.app` is zipped into `MuseWrapper.ipa`. One combined
+   GitHub Actions workflow builds all three platforms and attaches
+   the IPA, the Android APK and the Windows zip to a single GitHub
+   Release named `release-<run number>` (older releases used
+   per-platform tags).
 
 The bundle ID is unchanged from the Muse-only version, so installing
 the new IPA replaces the old app in place and keeps its Muse login.
@@ -60,14 +62,14 @@ Each service gets its own persistent profile folder under
 `%LOCALAPPDATA%\MuseWrapper\WebView2\` — the Muse tab keeps using
 the folder of the previous single-service version, so its sign-in
 survives. Built by GitHub Actions into `MuseWrapper-Windows.zip`
-(Release `win-build-<run number>`).
+(combined Release `release-<run number>`).
 
 ## Android
 
 `Android/` contains a plain-Java WebView version (framework widgets
 only, no AndroidX) with the same four tabs and Settings tab, and the
 same image-only pinch zoom rule. Built by GitHub Actions into
-`AIWrapper.apk` (Release `android-build-<run number>`), Android 8.0+.
+`AIWrapper.apk` (combined Release `release-<run number>`), Android 8.0+.
 The APK is signed with a fixed key kept in repository secrets, so
 new builds install over the old one without losing sign-ins.
 

@@ -1,0 +1,182 @@
+name: Build all platforms
+
+# One push builds iOS, Android and Windows, and a single Release
+# (tag: release-<run number>) carries all three packages:
+# MuseWrapper.ipa, AIWrapper.apk and MuseWrapper-Windows.zip.
+# A platform that fails contributes only its build log.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'Sources/**'
+      - 'Assets.xcassets/**'
+      - 'project.yml'
+      - 'icon-1024.png.b64'
+      - 'Windows/**'
+      - 'Android/**'
+      - '.github/workflows/build-all.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  ios:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Decode app icon
+        run: base64 -D -i icon-1024.png.b64 -o Assets.xcassets/AppIcon.appiconset/icon-1024.png
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build (unsigned)
+        run: |
+          set -o pipefail
+          xcodebuild -project MuseWrapper.xcodeproj \
+            -scheme MuseWrapper \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build 2>&1 | tee build-ios.log
+
+      - name: Package IPA
+        run: |
+          APP=build/Build/Products/Release-iphoneos/MuseWrapper.app
+          test -d "$APP"
+          rm -rf Payload
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          zip -qry MuseWrapper.ipa Payload
+
+      - name: Upload artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: artifact-ios
+          path: |
+            MuseWrapper.ipa
+            build-ios.log
+          if-no-files-found: warn
+
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Prepare signing keystore (from secrets, if set)
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/aiwrapper-release.jks"
+            echo "ANDROID_KEYSTORE_FILE=$RUNNER_TEMP/aiwrapper-release.jks" >> "$GITHUB_ENV"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+          fi
+        id: signing
+
+      - name: Build APK
+        working-directory: Android
+        env:
+          BUILD_VERSION_CODE: ${{ github.run_number }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -o pipefail
+          if [ "${{ steps.signing.outputs.signed }}" = "true" ]; then
+            gradle :app:assembleRelease --stacktrace 2>&1 | tee ../build-android.log
+            cp app/build/outputs/apk/release/app-release.apk ../AIWrapper.apk
+          else
+            gradle :app:assembleDebug --stacktrace 2>&1 | tee ../build-android.log
+            cp app/build/outputs/apk/debug/app-debug.apk ../AIWrapper.apk
+          fi
+
+      - name: Upload artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: artifact-android
+          path: |
+            AIWrapper.apk
+            build-android.log
+          if-no-files-found: warn
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Publish (self-contained)
+        shell: pwsh
+        run: |
+          dotnet publish Windows/MuseWrapper.csproj -c Release -r win-x64 --self-contained true -o publish 2>&1 | Tee-Object -FilePath build-win.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Package zip
+        shell: pwsh
+        run: Compress-Archive -Path publish/* -DestinationPath MuseWrapper-Windows.zip
+
+      - name: Upload artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: artifact-windows
+          path: |
+            MuseWrapper-Windows.zip
+            build-win.log
+          if-no-files-found: warn
+
+  publish:
+    needs: [ios, android, windows]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Collect artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: artifact-*
+          merge-multiple: true
+          path: release-assets
+
+      - name: Publish combined release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="release-${{ github.run_number }}"
+          cd release-assets
+          ls -la
+          FILES=""
+          for f in MuseWrapper.ipa AIWrapper.apk MuseWrapper-Windows.zip build-ios.log build-android.log build-win.log; do
+            if [ -f "$f" ]; then FILES="$FILES $f"; fi
+          done
+          if [ -z "$FILES" ]; then echo "Nothing to publish"; exit 0; fi
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" $FILES --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$TAG" $FILES --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+              --title "AI Wrapper release ${{ github.run_number }}" \
+              --notes "AI Wrapper for iOS (MuseWrapper.ipa, unsigned, for TrollStore), Android (AIWrapper.apk, signed) and Windows (MuseWrapper-Windows.zip, self-contained). Built from commit ${{ github.sha }}. A platform whose build failed contributes only its build log."
+          fi
