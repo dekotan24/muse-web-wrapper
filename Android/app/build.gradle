@@ -2,6 +2,10 @@ plugins {
     id 'com.android.application'
 }
 
+// CI passes its run number so every distributed build is
+// distinguishable and installable over the previous one.
+def buildVersionCode = (System.getenv('BUILD_VERSION_CODE') ?: '1').toInteger()
+
 android {
     namespace 'work.fanet.aiwrapper'
     compileSdk 34
@@ -10,9 +14,7 @@ android {
         applicationId 'work.fanet.aiwrapper'
         minSdk 26
         targetSdk 34
-        // CI passes its run number so every distributed build is
-        // distinguishable and installable over the previous one.
-        versionCode (System.getenv('BUILD_VERSION_CODE') ?: '1').toInteger()
+        versionCode buildVersionCode
         versionName '1.2.1'
     }
 
